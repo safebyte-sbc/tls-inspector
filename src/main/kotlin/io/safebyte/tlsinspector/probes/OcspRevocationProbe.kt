@@ -14,9 +14,8 @@ import org.bouncycastle.cert.ocsp.RevokedStatus
 import org.bouncycastle.cert.ocsp.BasicOCSPResp
 import org.bouncycastle.cert.ocsp.UnknownStatus
 import org.bouncycastle.operator.bc.BcDigestCalculatorProvider
-import java.io.DataOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import burp.api.montoya.core.ByteArray
+import burp.api.montoya.http.message.requests.HttpRequest
 
 /**
  * OCSP Revocation Probe — checks whether the leaf certificate is revoked via OCSP.
@@ -76,8 +75,8 @@ class OcspRevocationProbe : TlsProbe {
             val reqBytes = req.encoded
 
             val ocspUrl = ocspUrls.first()
-            val response = queryOcsp(ocspUrl, reqBytes,
-                ctx.budget.handshakeTimeout.toMillis().toInt())
+            val response = queryOcsp(ctx, ocspUrl, reqBytes,
+                ctx.budget.handshakeTimeout.toMillis())
 
             buildResult(response, certId, elapsed())
         } catch (e: Exception) {
@@ -85,17 +84,19 @@ class OcspRevocationProbe : TlsProbe {
         }
     }
 
-    private fun queryOcsp(url: String, reqBytes: ByteArray, timeoutMs: Int): OCSPResp {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = timeoutMs
-        conn.readTimeout = timeoutMs
-        conn.doOutput = true
-        conn.requestMethod = "POST"
-        conn.setRequestProperty("Content-Type", "application/ocsp-request")
-        conn.setRequestProperty("Accept", "application/ocsp-response")
-        DataOutputStream(conn.outputStream).use { it.write(reqBytes) }
-        val respBytes = conn.inputStream.use { it.readBytes() }
-        return OCSPResp(respBytes)
+    private fun queryOcsp(ctx: ProbeContext, url: String, reqBytes: kotlin.ByteArray, timeoutMs: Long): OCSPResp {
+        // The responder URL comes from the certificate's AIA extension at runtime;
+        // Montoya builds the request from it like any other URL and sends it through Burp.
+        val req = HttpRequest.httpRequestFromUrl(url)
+            .withMethod("POST")
+            .withAddedHeader("Content-Type", "application/ocsp-request")
+            .withAddedHeader("Accept", "application/ocsp-response")
+            .withBody(ByteArray.byteArray(*reqBytes))
+        val resp = BurpHttp.send(ctx.api, req, timeoutMs)
+        if (resp.statusCode().toInt() != 200) {
+            throw java.io.IOException("OCSP responder returned HTTP ${resp.statusCode()}")
+        }
+        return OCSPResp(resp.body().bytes)
     }
 
     private fun buildResult(ocspResp: OCSPResp, certId: CertificateID, ms: Long): ProbeResult {

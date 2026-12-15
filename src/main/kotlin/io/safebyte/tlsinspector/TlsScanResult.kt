@@ -18,6 +18,8 @@ data class TlsScanResult(
     val errors: MutableList<String> = mutableListOf(),
     /** Subdomains discovered via Certificate Transparency log queries (CT log probe). */
     var ctSubdomains: List<String> = emptyList(),
+    /** Set when findings could not be pushed to Burp's Issues panel (e.g. Community Edition); shown in the results tab. */
+    @Volatile var issueExportNote: String? = null,
 )
 
 enum class TlsProtocol(

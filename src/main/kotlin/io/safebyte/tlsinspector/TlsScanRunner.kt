@@ -1,6 +1,7 @@
 package io.safebyte.tlsinspector
 
 import burp.api.montoya.MontoyaApi
+import burp.api.montoya.core.BurpSuiteEdition
 import io.safebyte.tlsinspector.probes.AlpacaProbe
 import io.safebyte.tlsinspector.probes.BeastProbe
 import io.safebyte.tlsinspector.probes.CcsInjectionProbe
@@ -140,56 +141,24 @@ class TlsScanRunner(private val api: MontoyaApi) {
                     }
                 }
             } finally {
-                result.finishedAt = Instant.now()
-                executor.shutdown()
-                executor.awaitTermination(5, TimeUnit.SECONDS)
-                synchronized(history) {
-                    history[target] = result
-                    while (history.size > TlsConfig.MAX_HISTORY) {
-                        val oldest = history.keys.first(); history.remove(oldest)
-                    }
-                }
-
-                // MS E: auto-push all findings to Burp's Issue Tracker
-                val issueBuilder = TlsIssueBuilder(api)
-                var issuesAdded = 0
-                synchronized(result) {
-                    for (finding in result.findings) {
-                        try {
-                            issueBuilder.reportToBurp(finding, ctx.host, ctx.port)
-                            issuesAdded++
-                        } catch (e: Exception) {
-                            api.logging().logToError(
-                                "[TlsAudit] Failed to add issue '${finding.title}' to site map: ${e.message}"
-                            )
+                // finishedAt is set LAST: the UI polls it and renders the final view as soon
+                // as it is non-null, so the issue-export status must already be recorded.
+                try {
+                    executor.shutdown()
+                    executor.awaitTermination(5, TimeUnit.SECONDS)
+                    synchronized(history) {
+                        history[target] = result
+                        while (history.size > TlsConfig.MAX_HISTORY) {
+                            val oldest = history.keys.first(); history.remove(oldest)
                         }
                     }
-                }
-                api.logging().logToOutput(
-                    "[TlsAudit] Scan complete. ${result.findings.size} findings, $issuesAdded Burp issues added."
-                )
-
-                // MS E: inject CT-discovered subdomains into Burp site map
-                if (ctx.injectCtIntoSiteMap && result.ctSubdomains.isNotEmpty()) {
-                    val MAX_CT_INJECTIONS = 200
-                    var ctAdded = 0
-                    for (sub in result.ctSubdomains.take(MAX_CT_INJECTIONS)) {
-                        try {
-                            val req = burp.api.montoya.http.message.requests.HttpRequest
-                                .httpRequestFromUrl("https://$sub/")
-                            val rr = burp.api.montoya.http.message.HttpRequestResponse
-                                .httpRequestResponse(req, null)
-                            api.siteMap().add(rr)
-                            ctAdded++
-                        } catch (e: Exception) {
-                            api.logging().logToError(
-                                "[TlsAudit] Failed to add CT subdomain $sub to site map: ${e.message}"
-                            )
-                        }
-                    }
-                    api.logging().logToOutput(
-                        "[TlsAudit] Added $ctAdded/${result.ctSubdomains.size} CT subdomains to Burp site map"
-                    )
+                    exportIssues(result, ctx)
+                    injectCtSubdomains(result, ctx)
+                } catch (e: Exception) {
+                    result.errors += "Post-scan export failed: ${e.message}"
+                    api.logging().logToError("[TLS Audit] Post-scan export failed: ${e.message}")
+                } finally {
+                    result.finishedAt = Instant.now()
                 }
             }
         }, "tls-scan-main-${threadCounter.incrementAndGet()}").apply { isDaemon = true }
@@ -208,6 +177,65 @@ class TlsScanRunner(private val api: MontoyaApi) {
     }
 
     /** Called from extension unload — cancels all active scans + clears history. */
+    /**
+     * Push findings to Burp's Issues panel. Adding an AuditIssue to the site map is a
+     * Professional/Enterprise feature; on Community Edition it is skipped up front and
+     * the reason is recorded in [TlsScanResult.issueExportNote] so the results panel
+     * can tell the user, rather than only writing to the extension log.
+     */
+    private fun exportIssues(result: TlsScanResult, ctx: ProbeContext) {
+        val findings = synchronized(result) { result.findings.toList() }
+        if (findings.isEmpty()) return
+
+        val edition = try { api.burpSuite().version().edition() } catch (_: Exception) { null }
+        if (edition == BurpSuiteEdition.COMMUNITY_EDITION) {
+            result.issueExportNote = "Burp Suite Community Edition detected: the ${findings.size} finding(s) " +
+                "below were NOT added to Burp's Issues panel, because issues-panel integration requires " +
+                "Burp Suite Professional. All results are shown in this tab and can be saved with Save HTML."
+            api.logging().logToOutput("[TLS Audit] Community Edition: skipped exporting ${findings.size} findings to the Issues panel.")
+            return
+        }
+
+        val issueBuilder = TlsIssueBuilder(api)
+        var added = 0
+        var firstError: String? = null
+        for (finding in findings) {
+            try {
+                issueBuilder.reportToBurp(finding, ctx.host, ctx.port)
+                added++
+            } catch (e: Exception) {
+                if (firstError == null) firstError = e.message ?: e.javaClass.simpleName
+                api.logging().logToError("[TLS Audit] Failed to add issue '${finding.title}' to site map: ${e.message}")
+            }
+        }
+        if (added < findings.size) {
+            result.issueExportNote = "${findings.size - added} of ${findings.size} finding(s) could not be added " +
+                "to Burp's Issues panel (first error: $firstError). Issues-panel integration requires " +
+                "Burp Suite Professional. All results are shown in this tab."
+        }
+        api.logging().logToOutput("[TLS Audit] Scan complete. ${findings.size} findings, $added Burp issues added.")
+    }
+
+    /** MS E: inject CT-discovered subdomains into Burp's site map (target tree). */
+    private fun injectCtSubdomains(result: TlsScanResult, ctx: ProbeContext) {
+        if (!ctx.injectCtIntoSiteMap || result.ctSubdomains.isEmpty()) return
+        val maxInjections = 200
+        var ctAdded = 0
+        for (sub in result.ctSubdomains.take(maxInjections)) {
+            try {
+                val req = burp.api.montoya.http.message.requests.HttpRequest
+                    .httpRequestFromUrl("https://$sub/")
+                val rr = burp.api.montoya.http.message.HttpRequestResponse
+                    .httpRequestResponse(req, null)
+                api.siteMap().add(rr)
+                ctAdded++
+            } catch (e: Exception) {
+                api.logging().logToError("[TLS Audit] Failed to add CT subdomain $sub to site map: ${e.message}")
+            }
+        }
+        api.logging().logToOutput("[TLS Audit] Added $ctAdded/${result.ctSubdomains.size} CT subdomains to Burp site map")
+    }
+
     fun shutdown() {
         synchronized(activeLock) {
             activeScans.forEach { it.cancel() }

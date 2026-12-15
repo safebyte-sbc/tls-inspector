@@ -5,7 +5,7 @@ import io.safebyte.tlsinspector.TlsConfidence
 import io.safebyte.tlsinspector.TlsScanResult
 import io.safebyte.tlsinspector.TlsSeverity
 import io.safebyte.tlsinspector.reporting.TlsFinding
-import java.net.URL
+import burp.api.montoya.http.message.requests.HttpRequest
 import java.security.cert.CRLReason
 import java.security.cert.CertificateFactory
 import java.security.cert.X509CRL
@@ -57,11 +57,11 @@ class CrlRevocationProbe : TlsProbe {
         }
 
         // Try each CRL URL — use first that succeeds
-        val timeoutMs = ctx.budget.handshakeTimeout.toMillis().toInt()
+        val timeoutMs = ctx.budget.handshakeTimeout.toMillis()
         for (crlUrl in crlUrls.take(3)) {
             if (ctx.cancelled()) break
             try {
-                val crl = fetchCrl(crlUrl, timeoutMs)
+                val crl = fetchCrl(ctx, crlUrl, timeoutMs)
                 val serialNumber = java.math.BigInteger(leaf.serialNumberHex, 16)
                 val entry = crl.getRevokedCertificate(serialNumber)
 
@@ -114,11 +114,13 @@ class CrlRevocationProbe : TlsProbe {
             "All CRL URLs failed (tried ${crlUrls.take(3).size})", elapsed())
     }
 
-    private fun fetchCrl(url: String, timeoutMs: Int): X509CRL {
-        val conn = URL(url).openConnection()
-        conn.connectTimeout = timeoutMs
-        conn.readTimeout = timeoutMs
-        val bytes = conn.getInputStream().use { it.readBytes() }
+    private fun fetchCrl(ctx: ProbeContext, url: String, timeoutMs: Long): X509CRL {
+        // Sent through Burp (proxy settings + upstream TLS verification).
+        val resp = BurpHttp.send(ctx.api, HttpRequest.httpRequestFromUrl(url), timeoutMs)
+        if (resp.statusCode().toInt() != 200) {
+            throw java.io.IOException("CRL distribution point returned HTTP ${resp.statusCode()}")
+        }
+        val bytes = resp.body().bytes
         val factory = CertificateFactory.getInstance("X.509")
         return factory.generateCRL(bytes.inputStream()) as X509CRL
     }

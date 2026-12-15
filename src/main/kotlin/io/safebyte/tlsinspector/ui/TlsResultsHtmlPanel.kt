@@ -52,6 +52,7 @@ class TlsResultsHtmlPanel(private val issueBuilder: TlsIssueBuilder) {
         .probe-safe  { background: #e8f5e9; color: #2e7d32; border-left: 4px solid #2e7d32; }
         .probe-na    { background: #f5f5f5; color: #757575; border-left: 4px solid #bbb; }
         .probe-error { background: #fce4ec; color: #ad1457; border-left: 4px solid #ad1457; }
+        .notice { background: #fff8e1; color: #6d4c00; border-left: 4px solid #f9a825; padding: 6px 10px; margin: 8px 0; }
         .icon-vulnerable  { color: #c62828; font-size: 14px; font-weight: bold; }
         .icon-potentially { color: #ef6c00; font-size: 14px; font-weight: bold; }
         .icon-safe        { color: #2e7d32; font-size: 14px; font-weight: bold; }
@@ -197,6 +198,15 @@ class TlsResultsHtmlPanel(private val issueBuilder: TlsIssueBuilder) {
         }
     }
 
+    /** Show an internal error to the user (e.g. the progress poller failed). */
+    fun showError(message: String) {
+        SwingUtilities.invokeLater {
+            editorPane.text = "<html><head><style>$CSS</style></head><body>$scanHeader" +
+                "<div class=\"probe probe-error\">&#x2716; ${escHtml(message)}</div></body></html>"
+            editorPane.caretPosition = 0
+        }
+    }
+
     // ── Private rendering helpers ───────────────────────────────────────────────
 
     private fun renderProbeView() {
@@ -239,6 +249,11 @@ class TlsResultsHtmlPanel(private val issueBuilder: TlsIssueBuilder) {
         sb.append("""<b>Target:</b> $host:$port &nbsp;&nbsp; <b>Scan:</b> ${result.target}<br>""")
         sb.append("""<b>Started:</b> $startedStr UTC &nbsp;&nbsp; <b>Finished:</b> $finishedStr UTC""")
         sb.append("</div>")
+
+        // Issues-panel export status (e.g. Community Edition has no Issues panel integration)
+        result.issueExportNote?.let { note ->
+            sb.append("""<div class="notice">&#x26A0; ${escHtml(note)}</div>""")
+        }
 
         // Protocols
         appendProtocolsSection(sb, result)

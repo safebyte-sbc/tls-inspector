@@ -19,7 +19,7 @@ import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.filechooser.FileNameExtensionFilter
 
-class TlsAuditTab(api: MontoyaApi, settings: TlsInspectorSettings) {
+class TlsAuditTab(private val api: MontoyaApi, settings: TlsInspectorSettings) {
 
     private val runner = TlsScanRunner(api)
     private val issueBuilder = TlsIssueBuilder(api)
@@ -87,29 +87,38 @@ class TlsAuditTab(api: MontoyaApi, settings: TlsInspectorSettings) {
         currentHandle = handle
 
         Thread({
-            val seen = mutableSetOf<String>()
-            // Poll until the scan thread marks finishedAt (set in the runner's finally block).
-            while (synchronized(handle.result) { handle.result.finishedAt } == null) {
-                val snapshot = synchronized(handle.result) { handle.result.probeResults.toList() }
-                for (pr in snapshot) {
+            try {
+                val seen = mutableSetOf<String>()
+                // Poll until the scan thread marks finishedAt (set in the runner's finally block).
+                while (synchronized(handle.result) { handle.result.finishedAt } == null) {
+                    val snapshot = synchronized(handle.result) { handle.result.probeResults.toList() }
+                    for (pr in snapshot) {
+                        if (pr.probeId !in seen) {
+                            seen.add(pr.probeId)
+                            htmlPanel.updateProbe(pr)
+                        }
+                    }
+                    Thread.sleep(200)
+                }
+                // Final flush after scan completes
+                val final = synchronized(handle.result) { handle.result.probeResults.toList() }
+                for (pr in final) {
                     if (pr.probeId !in seen) {
                         seen.add(pr.probeId)
                         htmlPanel.updateProbe(pr)
                     }
                 }
-                Thread.sleep(200)
-            }
-            // Final flush after scan completes
-            val final = synchronized(handle.result) { handle.result.probeResults.toList() }
-            for (pr in final) {
-                if (pr.probeId !in seen) {
-                    seen.add(pr.probeId)
-                    htmlPanel.updateProbe(pr)
+                SwingUtilities.invokeLater {
+                    htmlPanel.renderFinalResult(handle.result, host, port)
+                    inputPanel.setEnabled(true)
                 }
-            }
-            SwingUtilities.invokeLater {
-                htmlPanel.renderFinalResult(handle.result, host, port)
-                inputPanel.setEnabled(true)
+            } catch (e: Exception) {
+                // Never leave the form locked: stop the scan, log, tell the user, re-enable.
+                api.logging().logToError("[TLS Audit] Progress polling failed: ${e.javaClass.simpleName}: ${e.message}")
+                handle.cancel()
+                htmlPanel.showError("Scan display failed (${e.javaClass.simpleName}: ${e.message}). " +
+                    "The scan was stopped; see the extension's error log for details. You can run a new scan.")
+                SwingUtilities.invokeLater { inputPanel.setEnabled(true) }
             }
         }, "tls-tab-await").apply { isDaemon = true }.start()
     }

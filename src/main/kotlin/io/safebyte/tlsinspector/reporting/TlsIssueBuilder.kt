@@ -11,12 +11,9 @@ import io.safebyte.tlsinspector.TlsSeverity
 
 class TlsIssueBuilder(private val api: MontoyaApi) {
 
+    /** Adds the finding to Burp's Issues panel. Throws on failure so the caller can report it to the user. */
     fun reportToBurp(finding: TlsFinding, host: String, port: Int) {
-        try {
-            api.siteMap().add(build(finding, host, port))
-        } catch (e: Exception) {
-            api.logging().logToError("[TlsAudit] Failed to add issue '${finding.title}': ${e.message}")
-        }
+        api.siteMap().add(build(finding, host, port))
     }
 
     fun build(finding: TlsFinding, host: String, port: Int): AuditIssue {

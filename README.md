@@ -55,7 +55,7 @@ TLS Inspector replaces the unmaintained **SSL Scanner** BApp (last updated 2021,
 git clone https://github.com/safebyte-sbc/tls-inspector.git
 cd tls-inspector
 ./gradlew shadowJar
-# Output: build/libs/tls-inspector-1.0.0.jar
+# Output: build/libs/tls-inspector-1.0.1.jar
 ```
 
 Requires JDK 17+ (Burp 2024+ ships with JRE 21).

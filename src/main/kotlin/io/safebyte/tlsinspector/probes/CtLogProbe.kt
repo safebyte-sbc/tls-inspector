@@ -7,8 +7,7 @@ import io.safebyte.tlsinspector.TlsSeverity
 import io.safebyte.tlsinspector.reporting.TlsFinding
 import com.eclipsesource.json.Json
 import com.eclipsesource.json.JsonValue
-import java.net.HttpURLConnection
-import java.net.URL
+import burp.api.montoya.http.message.requests.HttpRequest
 
 /**
  * Certificate Transparency Log Probe — queries crt.sh for certificates issued to the target host.
@@ -94,10 +93,8 @@ class CtLogProbe : TlsProbe {
 
         val domain = extractRootDomain(ctx.host)
         // crt.sh wildcard queries are slow — popular domains can take 20-30s.
-        // Connect timeout stays short (10s); read timeout is 45s to give the
-        // backend time to assemble the result set.
-        val connectTimeoutMs = 10_000
-        val readTimeoutMs = 45_000
+        // 45s response timeout gives the backend time to assemble the result set.
+        val readTimeoutMs = 45_000L
 
         return try {
             // Query crt.sh for all certs matching this domain.
@@ -105,12 +102,12 @@ class CtLogProbe : TlsProbe {
             // dedupe=Y returns only unique certificates (one per fingerprint).
             val crtShUrl = "https://crt.sh/?q=%25.$domain&output=json&exclude=expired&dedupe=Y"
             val entries = try {
-                queryCtSh(crtShUrl, connectTimeoutMs, readTimeoutMs)
-            } catch (e: java.net.SocketTimeoutException) {
+                queryCtSh(ctx, crtShUrl, readTimeoutMs)
+            } catch (e: BurpHttp.NoResponseException) {
                 // crt.sh is famously flaky on wide queries — soft-fail with a clear
                 // message rather than emitting an ERROR verdict (red).
                 return ProbeResult.notApplicable(id, displayName,
-                    "crt.sh query timed out after ${readTimeoutMs/1000}s — service is often slow " +
+                    "crt.sh did not respond within ${readTimeoutMs/1000}s — service is often slow " +
                         "for popular domains. Retry later or query manually at " +
                         "https://crt.sh/?q=%25.$domain",
                     elapsed())
@@ -194,18 +191,17 @@ class CtLogProbe : TlsProbe {
         }
     }
 
-    private fun queryCtSh(url: String, connectTimeoutMs: Int, readTimeoutMs: Int): List<JsonValue> {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = connectTimeoutMs
-        conn.readTimeout = readTimeoutMs
-        conn.instanceFollowRedirects = true
-        conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("Accept-Encoding", "gzip")
-        conn.setRequestProperty("User-Agent", "TLS-Inspector/1.0 (+https://github.com/safebyte-sbc/tls-inspector)")
-        conn.setRequestProperty("Connection", "close")
-        if (conn.responseCode != 200) return emptyList()
-        val raw = conn.inputStream.use { it.readBytes() }
-        val decoded = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
+    private fun queryCtSh(ctx: ProbeContext, url: String, timeoutMs: Long): List<JsonValue> {
+        // Sent through Burp (proxy settings + upstream TLS verification). No
+        // Accept-Encoding: gzip, so the body arrives uncompressed.
+        val req = HttpRequest.httpRequestFromUrl(url)
+            .withAddedHeader("Accept", "application/json")
+            .withAddedHeader("User-Agent", "TLS-Inspector/1.0.1 (+https://github.com/safebyte-sbc/tls-inspector)")
+            .withAddedHeader("Connection", "close")
+        val resp = BurpHttp.send(ctx.api, req, timeoutMs, followRedirects = true)
+        if (resp.statusCode().toInt() != 200) return emptyList()
+        val raw = resp.body().bytes
+        val decoded = if ("gzip".equals(resp.headerValue("Content-Encoding"), ignoreCase = true)) {
             java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(raw))
                 .use { it.readBytes() }
         } else raw
