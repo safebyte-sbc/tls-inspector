@@ -97,16 +97,20 @@ object ClientHelloBuilder {
             extBuf.writeExtension(TlsExtension.serverNameIndication(sni))
         }
 
+        // A caller-supplied extension REPLACES the default of the same type. Sending an
+        // extension type twice is illegal (RFC 8446 §4.2) and servers abort the handshake.
+        val overridden = extraExtensions.map { it.type }.toSet()
+
         // Signature Algorithms extension (type 0x000D) — required for TLS 1.2+
-        if (version == TlsProtocol.TLS_1_2 || version == TlsProtocol.TLS_1_3) {
+        if ((version == TlsProtocol.TLS_1_2 || version == TlsProtocol.TLS_1_3) && 0x000D !in overridden) {
             extBuf.writeExtension(TlsExtension.signatureAlgorithms())
         }
 
         // Supported Groups (Named Curves) — type 0x000A
-        extBuf.writeExtension(TlsExtension.supportedGroups())
+        if (0x000A !in overridden) extBuf.writeExtension(TlsExtension.supportedGroups())
 
         // EC Point Formats — type 0x000B
-        extBuf.writeExtension(TlsExtension.ecPointFormats())
+        if (0x000B !in overridden) extBuf.writeExtension(TlsExtension.ecPointFormats())
 
         // Heartbeat extension — type 0x000F (RFC 6520)
         if (includeHeartbeat) {
@@ -276,15 +280,12 @@ object ClientHelloBuilder {
     // ─────────────────────────────────────────────────────────────────────────
 
     /**
-     * Build a TLS 1.3 ClientHello that advertises [offeredGroups] in the supported_groups
-     * and key_share extensions.
+     * Build a TLS 1.3 ClientHello that advertises [offeredGroups] in supported_groups.
      *
-     * When [classicalKeyShareOnly] is true, the key_share extension only includes key-share
-     * entries for classical groups (X25519, secp256r1) — this forces the server to respond
-     * with a HelloRetryRequest if it wants a PQC group, revealing PQC preference.
-     *
-     * When [classicalKeyShareOnly] is false, we send an empty key_share list for simplicity
-     * (the server will HRR for any group it selects).
+     * When [classicalKeyShareOnly] is true, key_share carries entries for the classical
+     * groups in [offeredGroups] (X25519, secp256r1, secp384r1). When false, key_share is
+     * empty, so the server must answer with a HelloRetryRequest naming the group it picks
+     * (or a handshake_failure alert if it supports none of them).
      *
      * Ref: RFC 8446 §4.2.8 (key_share), §4.2.7 (supported_groups)
      */
@@ -293,20 +294,33 @@ object ClientHelloBuilder {
         offeredGroups: IntArray,
         classicalKeyShareOnly: Boolean = true,
     ): ByteArray {
-        // TLS 1.3 cipher suites
+        val shareGroups = if (classicalKeyShareOnly)
+            offeredGroups.filter { it == 0x001D || it == 0x0017 || it == 0x0018 }.toIntArray()
+        else IntArray(0)
+        return buildTls13ClientHelloWithShares(sni, offeredGroups, shareGroups)
+    }
+
+    /**
+     * Build a TLS 1.3 ClientHello advertising [offeredGroups] and sending key_share
+     * entries for exactly [shareGroups], in that order. Supported share groups:
+     *   - 0x001D X25519 (32 bytes)
+     *   - 0x0017 secp256r1 / 0x0018 secp384r1 (random uncompressed point, selection only)
+     *   - 0x11EC X25519MLKEM768: ML-KEM-768 encapsulation key (1184 bytes) || X25519 (32 bytes)
+     *     = 1216 bytes, the same layout and size a browser sends (draft-ietf-tls-ecdhe-mlkem).
+     * The ML-KEM key is well-formed (every coefficient < q, FIPS 203 §7.2 input check), so a
+     * server that selects the hybrid group answers with a real ServerHello, exactly as it
+     * would for Chrome/Firefox/iOS 26. The resulting ClientHello is > 1 KB and spans more
+     * than one TCP segment, which is what exposes middleboxes that cannot handle it.
+     */
+    fun buildTls13ClientHelloWithShares(
+        sni: String,
+        offeredGroups: IntArray,
+        shareGroups: IntArray,
+    ): ByteArray {
         val tls13Ciphers = listOf(0x1301, 0x1302, 0x1303)
 
-        // supported_versions extension: TLS 1.3 (0x0304)
-        val supportedVersionsExt = run {
-            val buf = ByteArrayOutputStream()
-            // supported_versions is a list of ProtocolVersion: 1-byte length + 2-byte versions
-            buf.write(0x02)  // list length = 2 bytes (one version)
-            buf.write(0x03)
-            buf.write(0x04)  // TLS 1.3
-            TlsExtension(0x002B, buf.toByteArray())
-        }
+        val supportedVersionsExt = TlsExtension(0x002B, byteArrayOf(0x02, 0x03, 0x04))
 
-        // supported_groups extension with all offeredGroups
         val supportedGroupsExt = run {
             val buf = ByteArrayOutputStream()
             val listBytes = offeredGroups.size * 2
@@ -319,27 +333,16 @@ object ClientHelloBuilder {
             TlsExtension(0x000A, buf.toByteArray())
         }
 
-        // key_share extension
         val keyShareExt = run {
             val entriesBuf = ByteArrayOutputStream()
-            if (classicalKeyShareOnly) {
-                // Only include key shares for classical groups we're offering
-                for (g in offeredGroups) {
-                    val keyBytes = when (g) {
-                        0x001D -> ByteArray(32).also { rng.nextBytes(it) }  // X25519: 32 random bytes
-                        0x0017 -> buildUncompressedPoint(32)                 // secp256r1: 65 bytes
-                        0x0018 -> buildUncompressedPoint(48)                 // secp384r1: 97 bytes
-                        else -> null  // Skip PQC groups — server must HRR
-                    } ?: continue
-                    // key_share_entry: group(2) + key_exchange_length(2) + key_exchange_data
-                    entriesBuf.write((g ushr 8) and 0xFF)
-                    entriesBuf.write( g         and 0xFF)
-                    entriesBuf.write((keyBytes.size ushr 8) and 0xFF)
-                    entriesBuf.write( keyBytes.size         and 0xFF)
-                    entriesBuf.write(keyBytes)
-                }
+            for (g in shareGroups) {
+                val keyBytes = keyShareFor(g) ?: continue
+                entriesBuf.write((g ushr 8) and 0xFF)
+                entriesBuf.write( g         and 0xFF)
+                entriesBuf.write((keyBytes.size ushr 8) and 0xFF)
+                entriesBuf.write( keyBytes.size         and 0xFF)
+                entriesBuf.write(keyBytes)
             }
-            // key_share: 2-byte client_shares list length + entries
             val entriesBytes = entriesBuf.toByteArray()
             val buf = ByteArrayOutputStream()
             buf.write((entriesBytes.size ushr 8) and 0xFF)
@@ -348,13 +351,56 @@ object ClientHelloBuilder {
             TlsExtension(0x0033, buf.toByteArray())
         }
 
-        // Build the ClientHello with extra extensions for TLS 1.3
+        // signature_algorithms (RFC 8446 §4.2.3), replacing the TLS 1.2-era default list
+        // which lacks RSA-PSS (mandatory for RSA certificates in TLS 1.3):
+        // ecdsa_secp256r1_sha256, rsa_pss_rsae_sha256/384/512, rsa_pkcs1_sha256,
+        // ecdsa_secp384r1_sha384, ed25519.
+        val sigAlgs = intArrayOf(0x0403, 0x0804, 0x0805, 0x0806, 0x0401, 0x0503, 0x0807)
+        val sigAlgsExt = run {
+            val buf = ByteArrayOutputStream()
+            val listBytes = sigAlgs.size * 2
+            buf.write((listBytes ushr 8) and 0xFF)
+            buf.write( listBytes         and 0xFF)
+            for (a in sigAlgs) { buf.write((a ushr 8) and 0xFF); buf.write(a and 0xFF) }
+            TlsExtension(0x000D, buf.toByteArray())
+        }
+
         return build(
-            version = TlsProtocol.TLS_1_2,  // Outer record version = 0x0303 for compat; TLS 1.3 negotiated via supported_versions
+            version = TlsProtocol.TLS_1_2,  // legacy_version 0x0303; TLS 1.3 via supported_versions
             sni = sni,
             cipherSuites = tls13Ciphers,
-            extraExtensions = listOf(supportedVersionsExt, supportedGroupsExt, keyShareExt),
+            extraExtensions = listOf(supportedVersionsExt, supportedGroupsExt, keyShareExt, sigAlgsExt),
         )
+    }
+
+    private fun keyShareFor(group: Int): ByteArray? = when (group) {
+        0x001D -> ByteArray(32).also { rng.nextBytes(it) }
+        0x0017 -> buildUncompressedPoint(32)
+        0x0018 -> buildUncompressedPoint(48)
+        0x11EC -> mlKemEncapsulationKey(k = 3) + ByteArray(32).also { rng.nextBytes(it) }
+        else -> null
+    }
+
+    /**
+     * Well-formed ML-KEM encapsulation key: ByteEncode12 of k*256 coefficients, each
+     * uniformly < q = 3329, followed by the 32-byte seed rho (FIPS 203 §7.2: ek = 384k + 32 bytes).
+     * Not a usable key (no matching decapsulation key) — it only has to pass the server's
+     * modulus check so the server proceeds as it would for a real browser.
+     */
+    internal fun mlKemEncapsulationKey(k: Int): ByteArray {
+        val q = 3329
+        val out = ByteArray(384 * k + 32)
+        var o = 0
+        repeat(128 * k) {
+            val c0 = rng.nextInt(q)
+            val c1 = rng.nextInt(q)
+            out[o++] = (c0 and 0xFF).toByte()
+            out[o++] = ((c0 ushr 8) or ((c1 and 0x0F) shl 4)).toByte()
+            out[o++] = (c1 ushr 4).toByte()
+        }
+        val rho = ByteArray(32).also { rng.nextBytes(it) }
+        System.arraycopy(rho, 0, out, o, 32)
+        return out
     }
 
     /**

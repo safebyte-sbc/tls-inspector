@@ -28,7 +28,11 @@ TLS Inspector replaces the unmaintained **SSL Scanner** BApp (last updated 2021,
 - **CT log discovery** — queries crt.sh, injects discovered subdomains into Burp's Site Map
 - **CAA DNS** — RFC 8659 with parent-zone tree-walk
 - **HSTS preload** — header parse + Chromium preload list lookup
-- **Post-Quantum hybrid KEM** — X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024
+- **Post-quantum key exchange readiness**
+  - Per-group inventory: hybrid X25519MLKEM768 / SecP256r1MLKEM768 / SecP384r1MLKEM1024, pure MLKEM512 / MLKEM768 / MLKEM1024, obsolete X25519Kyber768Draft00. Each group is probed alone, so the result is not hidden by a silent fallback to X25519.
+  - Browser-style negotiation: sends the same ClientHello as Chrome / Firefox / iOS 26 (a 1216-byte X25519MLKEM768 key share plus X25519) and reports the group real clients actually get.
+  - Large-ClientHello intolerance: flags servers or middleboxes that reset or drop the > 1 KB ML-KEM ClientHello instead of falling back. Clients with ML-KEM enabled by default fail to connect to these.
+  - ML-KEM-1024 (CNSA 2.0) level reported when available.
 - **Compliance profile evaluator** — runs the active baseline and reports each violation
 
 ### Compliance baselines (4)
@@ -55,7 +59,7 @@ TLS Inspector replaces the unmaintained **SSL Scanner** BApp (last updated 2021,
 git clone https://github.com/safebyte-sbc/tls-inspector.git
 cd tls-inspector
 ./gradlew shadowJar
-# Output: build/libs/tls-inspector-1.0.1.jar
+# Output: build/libs/tls-inspector-1.1.0.jar
 ```
 
 Requires JDK 17+ (Burp 2024+ ships with JRE 21).

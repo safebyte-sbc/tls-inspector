@@ -393,6 +393,8 @@ class TlsConnector(private val ctx: ProbeContext) {
     fun probePqcSupportedGroups(
         offeredGroups: IntArray,
         classicalKeyShareOnly: Boolean = true,
+        /** When set, send key_share entries for exactly these groups (overrides classicalKeyShareOnly). */
+        explicitShareGroups: IntArray? = null,
     ): PqcProbeOutcome {
         val socket = java.net.Socket()
         return try {
@@ -402,9 +404,10 @@ class TlsConnector(private val ctx: ProbeContext) {
             socket.soTimeout = timeoutMs
 
             val out = socket.getOutputStream()
-            val clientHello = ClientHelloBuilder.buildPqcClientHello(
-                ctx.sni, offeredGroups, classicalKeyShareOnly
-            )
+            val clientHello = if (explicitShareGroups != null)
+                ClientHelloBuilder.buildTls13ClientHelloWithShares(ctx.sni, offeredGroups, explicitShareGroups)
+            else
+                ClientHelloBuilder.buildPqcClientHello(ctx.sni, offeredGroups, classicalKeyShareOnly)
             out.write(clientHello)
             out.flush()
 

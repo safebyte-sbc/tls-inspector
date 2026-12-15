@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "io.safebyte.tlsinspector"
-version = "1.0.1"
+version = "1.1.0"
 
 repositories {
     mavenCentral()
@@ -29,6 +29,7 @@ dependencies {
     // dnsjava — CAA DNS record lookups (RFC 8659)
     implementation("dnsjava:dnsjava:3.6.2")
 
+    testImplementation("net.portswigger.burp.extensions:montoya-api:2025.12")
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

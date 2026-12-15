@@ -79,7 +79,7 @@ class TlsAuditTab(private val api: MontoyaApi, settings: TlsInspectorSettings) {
             "HSTS_PRELOAD" to "HSTS Header + Preload Check (RFC 6797)",
             "PROFILE_EVALUATOR" to "Compliance Profile Evaluator",
             // MS E
-            "PQC_KEM" to "Post-Quantum Hybrid KEM Support",
+            "PQC_KEM" to "Post-Quantum Key Exchange Readiness",
         )
         htmlPanel.registerProbes(probeNames)
 

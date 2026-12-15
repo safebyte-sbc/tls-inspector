@@ -196,7 +196,7 @@ class CtLogProbe : TlsProbe {
         // Accept-Encoding: gzip, so the body arrives uncompressed.
         val req = HttpRequest.httpRequestFromUrl(url)
             .withAddedHeader("Accept", "application/json")
-            .withAddedHeader("User-Agent", "TLS-Inspector/1.0.1 (+https://github.com/safebyte-sbc/tls-inspector)")
+            .withAddedHeader("User-Agent", "TLS-Inspector/1.1.0 (+https://github.com/safebyte-sbc/tls-inspector)")
             .withAddedHeader("Connection", "close")
         val resp = BurpHttp.send(ctx.api, req, timeoutMs, followRedirects = true)
         if (resp.statusCode().toInt() != 200) return emptyList()

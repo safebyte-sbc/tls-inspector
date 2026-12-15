@@ -18,26 +18,62 @@ sealed class PqcProbeOutcome {
 }
 
 /**
- * PQC Named Group IANA codes (draft-ietf-tls-ecdhe-mlkem and predecessors).
+ * Post-quantum named groups (IANA "TLS Supported Groups" registry).
  *
- * 0x11EC = X25519MLKEM768  (primary, recommended by IETF draft)
- * 0x6399 = X25519Kyber768Draft00  (older Google/Cloudflare draft)
- * 0x2F39 = SecP256r1MLKEM768  (NIST curve variant, draft-06+)
+ * Hybrid (draft-ietf-tls-ecdhe-mlkem):
+ *   0x11EB = SecP256r1MLKEM768
+ *   0x11EC = X25519MLKEM768      (browser default: Chrome/Edge 131+, Firefox 132+, Safari/iOS 26)
+ *   0x11ED = SecP384r1MLKEM1024  (ML-KEM-1024 level, CNSA 2.0 aligned)
+ * Pure ML-KEM (draft-ietf-tls-mlkem):
+ *   0x0200 = MLKEM512, 0x0201 = MLKEM768, 0x0202 = MLKEM1024
+ * Obsolete pre-standard draft (removed from browsers when they moved to ML-KEM):
+ *   0x6399 = X25519Kyber768Draft00
  */
 object PqcGroups {
+    const val SecP256r1MLKEM768    = 0x11EB
     const val X25519MLKEM768       = 0x11EC
+    const val SecP384r1MLKEM1024   = 0x11ED
+    const val MLKEM512             = 0x0200
+    const val MLKEM768             = 0x0201
+    const val MLKEM1024            = 0x0202
     const val X25519Kyber768Draft  = 0x6399
-    const val SecP256r1MLKEM768    = 0x2F39
+
+    const val X25519    = 0x001D
+    const val SECP256R1 = 0x0017
+    const val SECP384R1 = 0x0018
 
     /** Classical groups to include in hybrid offers. */
-    val CLASSICAL = intArrayOf(
-        0x001D, // x25519
-        0x0017, // secp256r1
-        0x0018, // secp384r1
+    val CLASSICAL = intArrayOf(X25519, SECP256R1, SECP384R1)
+
+    /** Every PQ group enumerated, in report order. */
+    val ALL_PQC = intArrayOf(
+        X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024,
+        MLKEM512, MLKEM768, MLKEM1024,
+        X25519Kyber768Draft,
     )
 
-    /** All PQC group codes we probe for. */
-    val ALL_PQC = intArrayOf(X25519MLKEM768, X25519Kyber768Draft, SecP256r1MLKEM768)
+    /** Standardised ML-KEM groups (everything except the obsolete Kyber draft). */
+    val STANDARD_PQC = ALL_PQC.filter { it != X25519Kyber768Draft }.toIntArray()
+
+    /** Groups at the ML-KEM-1024 security level (CNSA 2.0). */
+    val MLKEM1024_LEVEL = intArrayOf(SecP384r1MLKEM1024, MLKEM1024)
+
+    fun name(code: Int): String = when (code) {
+        X25519MLKEM768      -> "X25519MLKEM768"
+        SecP256r1MLKEM768   -> "SecP256r1MLKEM768"
+        SecP384r1MLKEM1024  -> "SecP384r1MLKEM1024"
+        MLKEM512            -> "MLKEM512"
+        MLKEM768            -> "MLKEM768"
+        MLKEM1024           -> "MLKEM1024"
+        X25519Kyber768Draft -> "X25519Kyber768Draft00"
+        X25519              -> "X25519"
+        SECP256R1           -> "secp256r1 (P-256)"
+        SECP384R1           -> "secp384r1 (P-384)"
+        0x0019              -> "secp521r1 (P-521)"
+        else                -> "0x" + code.toString(16).uppercase().padStart(4, '0')
+    }
+
+    fun hex(code: Int): String = "0x" + code.toString(16).uppercase().padStart(4, '0')
 }
 
 /**
